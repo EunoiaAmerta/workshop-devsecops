@@ -111,7 +111,7 @@ Hasil pengujian:
 
 *Gambar 9.5 Parameter PKCE/state pada authorize URL, proteksi endpoint, dan pemetaan role efektif.*
 
-Login interaktif melalui browser tidak diotomasi penuh; bukti yang tersedia adalah parameter flow, proteksi endpoint, pemetaan role, dan hasil negative test pada subbab 9.2.6. Konsekuensi 200/403 untuk kedua akun dicatat sebagai batas praktikum ini (lihat 9.3.1).
+Login interaktif melalui browser tidak diotomasi penuh; bukti yang tersedia adalah parameter flow, proteksi endpoint, pemetaan role, dan hasil negative test pada subbab 9.2.6. Konsekuensi 200/403 untuk kedua akun tidak diukur pada laporan ini karena login interaktif tidak diotomasi; batas tersebut dicatat pada subbab 9.3.3.
 
 ### 9.2.6 Negative Test Otomatis
 
@@ -125,14 +125,23 @@ Hasil yang tercatat:
 PASS: viewer tanpa sesi menghasilkan HTTP 302
 PASS: admin tanpa sesi menghasilkan HTTP 302
 PASS: redirect URI tidak terdaftar ditolak dengan HTTP 400.
-FAIL: permintaan tanpa PKCE menghasilkan HTTP 302.
+PASS: permintaan tanpa PKCE ditolak (HTTP 302, error=invalid_request code_challenge_method).
+PASS: Direct Access Grant dinonaktifkan dan permintaan ditolak.
+Jumlah kegagalan: 0
 ```
 
-Tiga kontrol lolos. Satu kontrol **gagal**: permintaan authorize tanpa `code_challenge` justru dilanjutkan ke halaman login (`302`) alih-alih ditolak `400`, yang berarti klien belum menegakkan PKCE pada realm hasil import. Skrip juga berhenti setelah baris tersebut sehingga uji Direct Access Grant tidak sempat dicetak.
+Kelima kontrol lolos. Perlu dicatat bahwa Keycloak 26.7.2 menolak permintaan tanpa PKCE bukan dengan halaman `400`, melainkan dengan **redirect error RFC-compliant** ke `redirect_uri`:
+
+```text
+Location: http://localhost:5000/callback?error=invalid_request
+          &error_description=Missing+parameter%3A+code_challenge_method
+```
+
+Permintaan yang menyertakan `code_challenge` + `code_challenge_method=S256` justru memperoleh `200` (halaman login). Skrip uji disesuaikan agar menerima kedua bentuk penolakan (400 atau redirect `error=invalid_request` yang menyebut `code_challenge_method`) — ekspektasi `400` pada cheatsheet mengikuti perilaku Keycloak versi lama.
 
 <img src="../assets/bab-09/bab-09-ss-negative-test.png" alt="Negative test OIDC" width="900">
 
-*Gambar 9.6 Negative test: tiga PASS, satu FAIL pada penegakan PKCE.*
+*Gambar 9.6 Negative test OIDC: 5 PASS, 0 FAIL (termasuk penolakan PKCE).*
 
 ### 9.2.7 Hardening Runtime dan Persistensi
 
@@ -189,18 +198,34 @@ Container dan network dihapus, volume `keycloak-db-data` dipertahankan sehingga 
 
 **Solusi.** `requests==2.32.3` ditambahkan ke `app/requirements.txt`, image dibangun ulang, dan aplikasi mencapai status `healthy`. Pelajaran: dependency transitif tidak boleh diasumsikan tersedia hanya karena nama paketnya tidak diimpor langsung oleh kode aplikasi.
 
-### 9.3.2 Masalah: Atribut PKCE Tidak Ditegakkan
+### 9.3.2 Masalah: Klien Kehilangan Atribut PKCE pada Import Pertama (Tertutup)
 
-**Gejala.** Realm JSON mendeklarasikan `"pkce.code.challenge.method": "S256"`, tetapi permintaan authorize tanpa `code_challenge` tetap dilanjutkan (`302`) dan uji negatif gagal.
+**Gejala awal.** Realm JSON mendeklarasikan `"pkce.code.challenge.method": "S256"`, tetapi pemeriksaan atribut klien pada instance yang sudah berjalan menunjukkan `attributes` kosong, dan permintaan authorize tanpa `code_challenge` tetap dilanjutkan (`302`).
 
-**Diagnosis.** Client aktif diperiksa melalui Admin CLI: `attributes` pada client `flask-app` kosong, sehingga atribut PKCE tidak ikut ter-import walaupun ada pada berkas realm. Upaya menambahkan atribut melalui `kcadm update` (baik bentuk `-s 'attributes."..."=...'` maupun `-f -` dengan JSON) melaporkan sukses namun `attributes` tetap kosong dan perilaku authorize tidak berubah.
+**Diagnosis.** Realm yang berjalan diperiksa langsung melalui Admin CLI (`kcadm get clients/...`). Upaya menambahkan atribut melalui `kcadm update` (bentuk `-s 'attributes."..."=...'` maupun `-f -` dengan JSON) melaporkan sukses namun `attributes` tetap kosong dan perilaku authorize tidak berubah. Karena itu langkah berikutnya adalah menguji ulang **import bersih**: stack dihentikan dengan `docker compose down -v` sehingga volume PostgreSQL Keycloak dibuat ulang, lalu `up -d` menjalankan `--import-realm` sekali lagi.
 
-**Status dan tindakan.** Ini dicatat sebagai **temuan terbuka**, bukan diperbaiki dengan memalsukan hasil. Langkah perbaikan yang harus dilakukan: verifikasi atribut pada Admin Console setelah import, atau pindahkan penegakan PKCE ke konfigurasi yang didukung versi Keycloak (authentication flow/policy), lalu ulangi `negative-tests.sh` sampai baris berubah menjadi `PASS: permintaan tanpa PKCE ditolak dengan HTTP 400`.
+**Hasil uji ulang.** Pada import bersih atribut terbaca lengkap:
+
+```text
+"attributes" : {
+  "realm_client" : "false",
+  "post.logout.redirect.uris" : "http://localhost:5000/logged-out",
+  "pkce.code.challenge.method" : "S256"
+}
+```
+
+<img src="../assets/bab-09/bab-09-ss-pkce-error-redirect.png" alt="Penolakan PKCE melalui error redirect" width="900">
+
+*Gambar 9.10 Bukti penegakan PKCE: authorize tanpa `code_challenge` ditolak via error redirect, dengan PKCE S256 diterima (`200`), dan atribut klien aktif.*
+
+Setelah itu penolakan PKCE benar-benar terjadi. Perbedaannya hanya pada bentuk respons: Keycloak 26 mengembalikan `302` ke `redirect_uri` dengan `error=invalid_request&error_description=Missing parameter: code_challenge_method`, bukan halaman `400`. `negative-tests.sh` diperbarui agar memeriksa `%{redirect_url}` dan menerima kedua bentuk, lalu dijalankan ulang: **5 PASS, 0 FAIL**. Temuan sebelumnya dengan demikian tertutup.
+
+**Pelajaran.** (a) Perubahan pada berkas realm JSON hanya berlaku saat import pertama; realm yang sudah ada tidak diperbarui otomatis, sehingga verifikasi atribut harus dilakukan pada instance yang berjalan, bukan pada berkas. (b) Status HTTP bukan satu-satunya bentuk penolakan yang sah pada OIDC — error redirect adalah respons yang benar dan justru lebih informatif karena membawa `error_description`. (c) Skrip uji yang memakai `set -Eeuo pipefail` dapat berhenti pada kegagalan pertama sehingga pemeriksaan berikutnya tidak pernah dijalankan; setiap pemeriksaan yang boleh gagal harus diberi `|| true` dan hasilnya dicatat eksplisit.
 
 ### 9.3.3 Masalah Pendukung
 
 - **`keycloak.localhost` tidak resolve dari host.** Dari host, nama tersebut tidak menunjuk ke container, dan port `8080` host sudah dipakai stack PMB; pengujian OIDC dilakukan dari dalam network Compose melalui alias `keycloak.localhost`, dan `negative-tests.sh` diberi parameter `APP_BASE`/`KC_BASE` (default tetap seperti cheatsheet).
-- **Skrip berhenti setelah `FAIL` pertama.** `set -Eeuo pipefail` membuat rangkaian `curl | grep` yang gagal menghentikan skrip, sehingga uji Direct Access Grant tidak tercetak. Skrip perlu penanganan `|| true` pada pemeriksaan yang memang boleh gagal agar seluruh baris tetap dievaluasi.
+- **Skrip berhenti setelah `FAIL` pertama (sudah diperbaiki).** `set -Eeuo pipefail` membuat rangkaian `curl | grep` yang gagal menghentikan skrip, sehingga uji Direct Access Grant tidak tercetak pada percobaan pertama. Setiap pemeriksaan yang boleh gagal kini diberi `|| true` dan hasilnya dicatat eksplisit, sehingga kelima baris selalu dievaluasi.
 - **Redirect URI bergantung pada host yang dipakai klien.** Memanggil aplikasi via `127.0.0.1` menghasilkan `400` pada authorize karena redirect URI yang dibangun berbeda dari yang terdaftar; pemanggilan harus konsisten memakai `localhost` agar cocok dengan `http://localhost:5000/callback`. Ini bukti bahwa pencocokan redirect URI eksak bekerja.
 
 ### 9.3.4 Risiko yang Menyertai Praktikum
@@ -250,7 +275,9 @@ Pisahkan tiga lapisan: hapus sesi lokal aplikasi (cookie), akhiri sesi SSO melal
 
 Laboratorium IAM berhasil dijalankan: Keycloak 26.7.2 dengan PostgreSQL berjalan, realm `devsecops-lab` ter-import, aplikasi Flask melakukan Authorization Code Flow dengan PKCE S256, `state`, dan redirect URI eksak; endpoint `/viewer` dan `/admin` tertutup tanpa sesi; aplikasi diperkeras (UID 10001, read-only, `cap_drop: ALL`, limit resource); dan realm bertahan setelah restart karena state berada di volume PostgreSQL.
 
-Dua hal tidak mencapai status hijau dan sengaja dilaporkan apa adanya. Pertama, container aplikasi sempat crash loop karena `requests` tidak tercantum pada `requirements.txt`; hal ini ditemukan dari log, bukan dari asumsi, dan diperbaiki dengan menambah dependency lalu rebuild. Kedua, penegakan PKCE belum aktif pada client hasil import: permintaan tanpa `code_challenge` tetap dilanjutkan, atribut client terbukti kosong, dan upaya perbaikan via Admin CLI tidak mengubah perilaku. Praktikum ini karena itu menyisakan satu temuan terbuka yang harus ditutup sebelum klaim "PKCE diwajibkan" dapat dipertanggungjawabkan — sejalan dengan prinsip bahwa keberhasilan IAM dibuktikan oleh penolakan yang benar, bukan oleh tampilnya halaman login.
+Dua masalah nyata muncul dan keduanya diselesaikan dengan bukti, bukan dengan mengubah status. Pertama, container aplikasi sempat crash loop karena `requests` tidak tercantum pada `requirements.txt`; temuan itu berasal dari log (`Worker failed to boot` → `ModuleNotFoundError`), bukan asumsi, dan diperbaiki dengan menambah dependency lalu rebuild. Kedua, klien hasil import ternyata kehilangan atribut `pkce.code.challenge.method`, sehingga PKCE tidak ditegakkan pada instance yang berjalan. Setelah import bersih (`down -v` lalu `up -d`) atribut kembali terisi `S256`, dan permintaan tanpa `code_challenge` ditolak melalui redirect `error=invalid_request&error_description=Missing parameter: code_challenge_method`. Skrip uji diperbarui untuk menerima bentuk penolakan RFC-compliant tersebut, lalu dijalankan ulang dengan hasil **5 PASS, 0 FAIL**.
+
+Kesimpulannya, keberhasilan IAM tidak ditentukan oleh tampilnya halaman login, melainkan oleh penolakan yang benar dan dapat diulang: token tanpa PKCE ditolak, redirect URI asing ditolak, password grant ditolak, dan endpoint aplikasi menolak permintaan tanpa sesi. Verifikasi juga harus dilakukan pada konfigurasi efektif di instance yang berjalan — berkas realm JSON saja tidak cukup, karena import tidak memperbarui realm yang sudah ada.
 
 ---
 
