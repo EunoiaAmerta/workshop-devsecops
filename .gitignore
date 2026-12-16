@@ -1,0 +1,10 @@
+# Secret dan artefak lokal
+.env
+*.log
+reports/*
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
