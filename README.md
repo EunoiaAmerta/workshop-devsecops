@@ -18,6 +18,8 @@ Disusun oleh: Anugrah Tri Putra (NRP. 3124600013)
 | 6 | Centralized Logging dengan Fluent Bit dan PostgreSQL | [Buka Laporan](laporan/laporan-bab06.md) |
 | 6B | Studi Kasus: Centralized Logging pada Sistem PMB | [Buka Laporan](laporan/laporan-pmb.md) |
 | 7 | Monitoring Resource dengan Prometheus, cAdvisor, Node Exporter, dan Grafana | [Buka Laporan](laporan/laporan-bab07.md) |
+| 8 | Docker Security: Hardening, Secrets, Trivy, dan Private Registry | [Buka Laporan](laporan/laporan-bab08.md) |
+| 9 | IAM, OIDC, PKCE, dan RBAC dengan Keycloak | [Buka Laporan](laporan/laporan-bab09.md) |
 
 ---
 
@@ -36,7 +38,7 @@ Disusun oleh: Anugrah Tri Putra (NRP. 3124600013)
 │   ├── laporan-pmb.md
 │   └── laporan-bab07.md
 └── assets/
-    ├── bab-01/ ... bab-07/
+    ├── bab-01/ ... bab-09/
     └── pmb/
 ```
 
